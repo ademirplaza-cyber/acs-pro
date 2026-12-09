@@ -5,6 +5,7 @@ const stage='https://dxdwwfdwsqjezpefblpb.supabase.co';
 const stageKey='sb_publishable_SngiZzw6rgIwZhU_6MH_wA_DU6qdiuM';
 const fixtureId='a070673c-5298-499b-85cb-b60ff3e1f731';
 const reference='acstop-sandbox-recorrencia-20261209-v1';
+const mockCpf='12345678909';
 const email='acstop-sandbox-recorrencia-20261209@example.com';
 const safeId=(v,prefix)=>typeof v==='string'&&v.length<80&&new RegExp('^'+prefix+'[A-Za-z0-9_]+$').test(v);
 function stop(step,status=409){throw Object.assign(new Error(step),{step,status});}
@@ -26,7 +27,22 @@ export default async function handler(req,res){
   if(!['prepare','inspect','generate-next','confirm-first','confirm-next','cancel'].includes(action))return send(res,400,{step:'acao'});
   async function call(path,step,method='GET',body,discard=false){
    const r=await fetch(origin+path,{method,headers:{access_token:token,'Content-Type':'application/json','User-Agent':'ACS-Top-Sandbox'},body:body&&JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(8000)});
-   if(!r.ok){await r.body?.cancel();stop(step,r.status);}
+   if(!r.ok){
+    let reason;
+    if(r.status===400){
+     try{
+      const d=await r.json();
+      const message=(Array.isArray(d.errors)?d.errors:[]).map(x=>x.description||'').join(' ').toLowerCase();
+      if(/cpf|cnpj/.test(message))reason='documento';
+      else if(/valor|minimum/.test(message))reason='valor';
+      else if(/endereço|endere[cç]o|cep/.test(message))reason='endereco';
+      else if(/vencimento|date/.test(message))reason='data';
+      else if(/permissão|habilitad|aprova|aprovad/.test(message))reason='permissao-conta';
+      else reason='outro-campo';
+     }catch{}
+    }else await r.body?.cancel();
+    stop(reason?step+'-'+reason:step,r.status);
+   }
    if(discard){await r.body?.cancel();return;}
    return r.json();
   }
@@ -34,10 +50,14 @@ export default async function handler(req,res){
   if(!Array.isArray(customers.data)||customers.hasMore||customers.data.length>1)stop('cliente-ambiguo');
   let customer=customers.data[0];
   if(!customer&&action==='prepare'){
-   customer=await call('/customers','criar-cliente','POST',{name:'ACS Top cliente ficticio homologacao',email,externalReference:reference,notificationDisabled:true});
+   customer=await call('/customers','criar-cliente','POST',{name:'ACS Top cliente ficticio homologacao',email,externalReference:reference,notificationDisabled:true,cpfCnpj:mockCpf});
   }
   if(!customer)return send(res,200,{step:'sem-cliente'});
   if(!safeId(customer.id,'cus_')||customer.email!==email||customer.externalReference!==reference||customer.notificationDisabled!==true)stop('cliente-nao-validado');
+  if(action==='prepare'&&!customer.cpfCnpj){
+   customer=await call('/customers/'+customer.id,'documento-cliente','PUT',{cpfCnpj:mockCpf,notificationDisabled:true});
+   if(!safeId(customer.id,'cus_')||customer.email!==email||customer.externalReference!==reference||customer.notificationDisabled!==true)stop('cliente-nao-validado');
+  }
   const listed=await call('/subscriptions?customer='+customer.id+'&limit=10','listar-assinatura');
   if(!Array.isArray(listed.data)||listed.hasMore||listed.data.length>1)stop('assinatura-ambigua');
   let sub=listed.data[0];
