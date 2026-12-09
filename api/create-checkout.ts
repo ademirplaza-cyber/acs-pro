@@ -17,7 +17,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!account) return res.status(401).json({ error: 'Faça login para continuar' });
     const { id: userId, email: userEmail, name: userName } = account;
     const { key, url, sandbox } = billingProvider();
-    const baseUrl = billingCheckoutOrigin();
+    billingCheckoutOrigin();
     if (sandbox && !/@(?:example\.test|example\.com|example\.org|example\.net)$/.test(userEmail)) {
       return res.status(400).json({ error: 'No Sandbox use uma conta fictícia' });
     }
@@ -70,7 +70,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         customer:customerId,billingType:'BOLETO',value:planCents(plan)/100,nextDueDate,cycle,
         description:isYearly?'ACS Top - Plano Anual (Recorrente)':'ACS Top - Plano Mensal (Recorrente)',
         externalReference:JSON.stringify({userId,plan}),
-        callback:{successUrl:baseUrl+'/#/subscription?status=success',autoRedirect:true}
       });
       if(!validSubscriptionId(created?.id)||created.customer!==customerId||
           await reserve('acs_record_checkout',{p_user_id:userId,p_plan:plan,p_subscription_id:created.id})!==true)
