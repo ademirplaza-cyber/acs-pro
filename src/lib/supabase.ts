@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { assertStagingTarget, stagingAuthEnabled } from './stagingGuard';
 
 // Buscar credenciais do arquivo .env.local
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -12,6 +13,12 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('❌ Configuração do Supabase incompleta. Verifique o arquivo .env.local');
 }
 
+if (stagingAuthEnabled) assertStagingTarget(supabaseUrl, supabaseAnonKey);
+const releaseTest=import.meta.env.VITE_ACS_RELEASE_TEST==='true';
+if(releaseTest && new URL(supabaseUrl).origin!=='https://dxdwwfdwsqjezpefblpb.supabase.co'){
+  throw new Error('A versão de teste exige o banco de homologação.');
+}
+
 // Criar cliente Supabase com configurações otimizadas
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
@@ -20,13 +27,18 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     detectSessionInUrl: false    // Evita conflitos com React Router
   },
   db: {
-    schema: 'public'
+    schema: releaseTest?'acs_release':'public'
   },
   global: {
     headers: {
       'x-my-custom-header': 'acs-pro-app'
     }
   }
+});
+
+// Keep password recovery out of the normal app's persisted session and router.
+export const createRecoveryClient = () => createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { storageKey: 'acs-ephemeral-recovery', persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
 });
 
 // Helpers úteis para o sistema

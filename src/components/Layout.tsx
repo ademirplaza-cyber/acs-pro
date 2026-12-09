@@ -156,7 +156,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       );
       setUnreadCount((prev) => Math.max(0, prev - 1));
     }
-    if (notification.action_url) {
+    if (notification.action_url && /^\/(dashboard|visits|families|admin|profile|notifications|subscription)(\/[0-9a-fA-F-]{36})?$/.test(notification.action_url)) {
       navigate(notification.action_url);
       setIsDropdownOpen(false);
     }

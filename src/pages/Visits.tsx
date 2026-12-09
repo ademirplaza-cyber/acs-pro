@@ -1,3 +1,4 @@
+import { nativeAuthEnabled } from '../context/NativeAuthContext';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
@@ -110,11 +111,12 @@ export const Visits = () => {
 
   // Atualizar contador de pendentes
   useEffect(() => {
-    setPendingSync(getOfflineQueue().length);
+    setPendingSync((nativeAuthEnabled ? 0 : getOfflineQueue().length));
   }, [visits]);
 
   // Sincronizar visitas offline quando voltar a conexão
   const syncOfflineVisits = async () => {
+    if (nativeAuthEnabled) return;
     const queue = getOfflineQueue();
     if (queue.length === 0) return;
 
@@ -123,7 +125,7 @@ export const Visits = () => {
 
     for (const visit of queue) {
       try {
-        await api.saveVisit(visit);
+        await api.saveVisit(visit, 'legacy-queue');
         removeFromOfflineQueue(visit.id);
         synced++;
       } catch (error) {
@@ -134,7 +136,7 @@ export const Visits = () => {
     if (synced > 0) {
       console.log(`✅ ${synced} visita(s) sincronizada(s)`);
       await loadData();
-      setPendingSync(getOfflineQueue().length);
+      setPendingSync((nativeAuthEnabled ? 0 : getOfflineQueue().length));
       alert(`✅ ${synced} visita(s) sincronizada(s) com a nuvem!`);
     }
   };
@@ -152,9 +154,9 @@ export const Visits = () => {
         setVisits(visitsData);
         setFamilies(familiesData);
         // Cache para uso offline
-        localStorage.setItem(`visits_cache_${user.id}`, JSON.stringify(visitsData));
-        localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(familiesData));
-      } else {
+        if (!nativeAuthEnabled) localStorage.setItem(`visits_cache_${user.id}`, JSON.stringify(visitsData));
+        if (!nativeAuthEnabled) localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(familiesData));
+      } else if (!nativeAuthEnabled) {
         // Carregar do cache
         const cachedVisits = localStorage.getItem(`visits_cache_${user.id}`);
         const cachedFamilies = localStorage.getItem(`families_cache_${user.id}`);
@@ -162,7 +164,8 @@ export const Visits = () => {
         if (cachedFamilies) setFamilies(JSON.parse(cachedFamilies));
       }
     } catch (error) {
-      console.error('❌ Erro ao carregar dados:', error);
+      console.error('Erro ao carregar visitas.');
+      if (nativeAuthEnabled) { setFamilies([]); setVisits([]); return; }
       // Fallback para cache
       const cachedVisits = localStorage.getItem(`visits_cache_${user.id}`);
       const cachedFamilies = localStorage.getItem(`families_cache_${user.id}`);
@@ -255,9 +258,12 @@ export const Visits = () => {
       };
 
       if (navigator.onLine) {
-        await api.saveVisit(visitToSave);
+        await api.saveVisit(visitToSave, editingVisit ? 'update' : 'create');
         await loadData();
         alert(editingVisit ? '✅ Visita atualizada!' : '✅ Visita agendada na nuvem!');
+      } else if (nativeAuthEnabled) {
+        alert('Conecte-se à internet para salvar.');
+        return;
       } else {
         // Salvar offline
         addToOfflineQueue(visitToSave);
@@ -271,8 +277,8 @@ export const Visits = () => {
         const updated = editingVisit
           ? visits.map(v => v.id === visitToSave.id ? visitToSave : v)
           : [...visits, visitToSave];
-        localStorage.setItem(`visits_cache_${user.id}`, JSON.stringify(updated));
-        setPendingSync(getOfflineQueue().length);
+        if (!nativeAuthEnabled) localStorage.setItem(`visits_cache_${user.id}`, JSON.stringify(updated));
+        setPendingSync((nativeAuthEnabled ? 0 : getOfflineQueue().length));
         alert(editingVisit ? '✅ Visita atualizada localmente! Será sincronizada quando houver internet.' : '✅ Visita agendada localmente! Será sincronizada quando houver internet.');
       }
 
@@ -313,13 +319,16 @@ export const Visits = () => {
         await api.saveVisit(updatedVisit);
         await loadData();
         alert('✅ Visita finalizada e salva na nuvem!');
+      } else if (nativeAuthEnabled) {
+        alert('Conecte-se à internet para salvar.');
+        return;
       } else {
         // Salvar offline
         addToOfflineQueue(updatedVisit);
         setVisits(prev => prev.map(v => v.id === updatedVisit.id ? updatedVisit : v));
         const updated = visits.map(v => v.id === updatedVisit.id ? updatedVisit : v);
-        localStorage.setItem(`visits_cache_${user!.id}`, JSON.stringify(updated));
-        setPendingSync(getOfflineQueue().length);
+        if (!nativeAuthEnabled) localStorage.setItem(`visits_cache_${user!.id}`, JSON.stringify(updated));
+        setPendingSync((nativeAuthEnabled ? 0 : getOfflineQueue().length));
         alert('✅ Visita finalizada localmente! Será sincronizada quando houver internet.');
       }
 
@@ -346,7 +355,7 @@ export const Visits = () => {
       } else {
         addToOfflineQueue(updatedVisit);
         setVisits(prev => prev.map(v => v.id === updatedVisit.id ? updatedVisit : v));
-        setPendingSync(getOfflineQueue().length);
+        setPendingSync((nativeAuthEnabled ? 0 : getOfflineQueue().length));
       }
       alert('✅ Visita cancelada');
     } catch (error) {

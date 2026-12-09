@@ -207,134 +207,7 @@ export const api = {
     console.log('✅ Assinatura renovada até:', newExpiration);
   },
 
-  async updateUserPassword(userId: string, newPassword: string): Promise<void> {
-    console.log('🔐 Atualizando senha do usuário:', userId);
-    const { error } = await supabase
-      .from('users')
-      .update({ password: newPassword, updated_at: new Date().toISOString() })
-      .eq('id', userId);
-
-    if (error) {
-      console.error('❌ Erro ao atualizar senha:', error);
-      throw error;
-    }
-    console.log('✅ Senha atualizada com sucesso');
-  },
-
   // ============================================
-  // RECUPERAÇÃO DE SENHA
-  // ============================================
-
-  async requestPasswordReset(email: string): Promise<{ success: boolean; code?: string; error?: string }> {
-    console.log('🔐 Solicitando recuperação de senha para:', email);
-    const user = await api.getUserByEmail(email);
-    if (!user) {
-      return { success: false, error: 'Email não encontrado no sistema.' };
-    }
-
-    // Invalidar códigos anteriores
-    await supabase
-      .from('password_reset_codes')
-      .update({ used: true })
-      .eq('email', email.toLowerCase().trim())
-      .eq('used', false);
-
-    // Gerar novo código
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-    const { error } = await supabase
-      .from('password_reset_codes')
-      .insert({
-        user_id: user.id,
-        email: email.toLowerCase().trim(),
-        code: code,
-        used: false,
-        expires_at: expiresAt,
-      });
-
-    if (error) {
-      console.error('❌ Erro ao criar código de recuperação:', error);
-      return { success: false, error: 'Erro ao gerar código. Tente novamente.' };
-    }
-
-    // Enviar email via serverless function
-    try {
-      const baseUrl = window.location.origin;
-      const emailResponse = await fetch(`${baseUrl}/api/send-reset-email`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.toLowerCase().trim(),
-          code: code,
-          userName: user.name,
-        }),
-      });
-
-      const emailResult = await emailResponse.json();
-
-      if (!emailResponse.ok) {
-        console.error('❌ Erro ao enviar email:', emailResult);
-        return { success: true, code: code };
-      }
-
-      console.log('✅ Email enviado com sucesso!');
-      return { success: true };
-
-    } catch (emailError) {
-      console.error('❌ Erro de rede ao enviar email:', emailError);
-      return { success: true, code: code };
-    }
-  },
-
-  async verifyResetCode(email: string, code: string): Promise<{ success: boolean; userId?: string; error?: string }> {
-    console.log('🔐 Verificando código de recuperação:', email, code);
-    const { data, error } = await supabase
-      .from('password_reset_codes')
-      .select('*')
-      .eq('email', email.toLowerCase().trim())
-      .eq('code', code)
-      .eq('used', false)
-      .gte('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      console.error('❌ Erro ao verificar código:', error);
-      return { success: false, error: 'Erro ao verificar código. Tente novamente.' };
-    }
-
-    if (!data) {
-      return { success: false, error: 'Código inválido, expirado ou já utilizado.' };
-    }
-
-    console.log('✅ Código válido para user_id:', data.user_id);
-    return { success: true, userId: data.user_id };
-  },
-
-  async completePasswordReset(email: string, code: string, newPassword: string): Promise<{ success: boolean; error?: string }> {
-    console.log('🔐 Completando redefinição de senha para:', email);
-    const verification = await api.verifyResetCode(email, code);
-    if (!verification.success || !verification.userId) {
-      return { success: false, error: verification.error || 'Código inválido.' };
-    }
-
-    try {
-      await api.updateUserPassword(verification.userId, newPassword);
-    } catch (err) {
-      return { success: false, error: 'Erro ao atualizar a senha. Tente novamente.' };
-    }
-
-    await supabase
-      .from('password_reset_codes')
-      .update({ used: true })
-      .eq('email', email.toLowerCase().trim())
-      .eq('code', code);
-
-    console.log('✅ Senha redefinida com sucesso!');
-    return { success: true };
-  },  // ============================================
   // FAMÍLIAS
   // ============================================
 
@@ -380,8 +253,7 @@ export const api = {
     return families;
   },
 
-  async saveFamily(family: Family): Promise<any> {
-    console.log('💾 Salvando família:', family);
+  async saveFamily(family: Family, mode: 'create' | 'update' | 'legacy-queue' = 'update'): Promise<any> {
     const dbData: any = {
       agent_id: family.agentId,
       family_number: family.familyNumber,
@@ -403,22 +275,17 @@ export const api = {
       updated_at: new Date().toISOString(),
     };
 
-    if (family.id) {
-      dbData.id = family.id;
-    }
-
-    const { data, error } = await supabase
-      .from('families')
-      .upsert(dbData)
-      .select()
-      .single();
+    if (mode === 'update') delete dbData.agent_id;
+    const table = supabase.from('families');
+    const mutation = mode === 'legacy-queue' ? table.upsert({ id: family.id, ...dbData })
+      : mode === 'update' ? table.update(dbData).eq('id', family.id) : table.insert(dbData);
+    const { data, error } = await mutation.select().single();
 
     if (error) {
       console.error('❌ Erro ao salvar família:', error);
       throw error;
     }
 
-    console.log('✅ Família salva com sucesso:', data);
     return data;
   },
 
@@ -492,8 +359,7 @@ export const api = {
     return people;
   },
 
-  async savePerson(person: Person): Promise<any> {
-    console.log('💾 Salvando pessoa:', person);
+  async savePerson(person: Person, mode: 'create' | 'update' | 'legacy-queue' = 'update'): Promise<any> {
     const dbData: any = {
       family_id: person.familyId,
       name: person.name,
@@ -530,22 +396,17 @@ export const api = {
       updated_at: new Date().toISOString(),
     };
 
-    if (person.id) {
-      dbData.id = person.id;
-    }
-
-    const { data, error } = await supabase
-      .from('people')
-      .upsert(dbData)
-      .select()
-      .single();
+    if (mode === 'update') delete dbData.family_id;
+    const table = supabase.from('people');
+    const mutation = mode === 'legacy-queue' ? table.upsert({ id: person.id, ...dbData })
+      : mode === 'update' ? table.update(dbData).eq('id', person.id) : table.insert(dbData);
+    const { data, error } = await mutation.select().single();
 
     if (error) {
       console.error('❌ Erro ao salvar pessoa:', error);
       throw error;
     }
 
-    console.log('✅ Pessoa salva com sucesso:', data);
     return data;
   },
 
@@ -639,8 +500,7 @@ export const api = {
     return visits;
   },
 
-  async saveVisit(visit: Visit): Promise<any> {
-    console.log('💾 Salvando visita:', visit);
+  async saveVisit(visit: Visit, mode: 'create' | 'update' | 'legacy-queue' = 'update'): Promise<any> {
     const dbData: any = {
       family_id: visit.familyId,
       agent_id: visit.agentId,
@@ -660,22 +520,18 @@ export const api = {
       updated_at: new Date().toISOString(),
     };
 
-    if (visit.id) {
-      dbData.id = visit.id;
-    }
-
-    const { data, error } = await supabase
-      .from('visits')
-      .upsert(dbData)
-      .select()
-      .single();
+    if (mode === 'update') delete dbData.agent_id;
+    if (mode === 'update') delete dbData.family_id;
+    const table = supabase.from('visits');
+    const mutation = mode === 'legacy-queue' ? table.upsert({ id: visit.id, ...dbData })
+      : mode === 'update' ? table.update(dbData).eq('id', visit.id) : table.insert(dbData);
+    const { data, error } = await mutation.select().single();
 
     if (error) {
       console.error('❌ Erro ao salvar visita:', error);
       throw error;
     }
 
-    console.log('✅ Visita salva com sucesso:', data);
     return data;
   },
 
@@ -887,32 +743,17 @@ export const api = {
     return topics;
   },
 
-  async saveMeetingTopic(topic: MeetingTopic): Promise<any> {
-    console.log('💾 Salvando assunto para reunião:', topic.title);
-    const dbData: any = {
-      agent_id: topic.agentId,
+  async saveMeetingTopic(topic: MeetingTopic, editing: boolean): Promise<any> {
+    const details = {
       title: topic.title,
       observations: topic.observations || '',
       status: topic.status || 'PENDING',
       updated_at: new Date().toISOString(),
     };
-
-    if (topic.id) {
-      dbData.id = topic.id;
-    }
-
-    const { data, error } = await supabase
-      .from('meeting_topics')
-      .upsert(dbData)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('❌ Erro ao salvar assunto para reunião:', error);
-      throw error;
-    }
-
-    console.log('✅ Assunto para reunião salvo com sucesso:', data);
+    const table = supabase.from('meeting_topics');
+    const request = editing ? table.update(details).eq('id', topic.id) : table.insert({ ...details, agent_id: topic.agentId });
+    const { data, error } = await request.select().single();
+    if (error) throw new Error('Não foi possível salvar o assunto.');
     return data;
   },
 

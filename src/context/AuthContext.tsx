@@ -24,7 +24,7 @@ interface AuthContextType {
   refreshUser: () => void;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 // Intervalo de checagem de notificações (30 minutos)
 const NOTIFICATION_CHECK_INTERVAL = 30 * 60 * 1000;

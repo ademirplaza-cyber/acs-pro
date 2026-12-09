@@ -42,6 +42,9 @@ export const Meeting = () => {
       return;
     }
     try {
+      if(meetingForm.title.trim().length>160||meetingForm.observations.trim().length>4000){
+        alert('Use até 160 caracteres no título e 4.000 nas observações.');return;
+      }
       setIsSavingTopic(true);
       const topic: MeetingTopic = {
         id: editingTopic ? editingTopic.id : crypto.randomUUID(),
@@ -52,7 +55,7 @@ export const Meeting = () => {
         createdAt: editingTopic ? editingTopic.createdAt : new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await api.saveMeetingTopic(topic);
+      await api.saveMeetingTopic(topic, !!editingTopic);
       await loadTopics();
       setMeetingForm({ title: '', observations: '' });
       setEditingTopic(null);

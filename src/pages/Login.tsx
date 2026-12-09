@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { createNativeRecovery } from '../services/nativeRecovery';
+import { createRecoveryClient } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import {
   Activity,
@@ -184,8 +186,15 @@ const TermsModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen
 // COMPONENTE PRINCIPAL
 // ============================================
 
-export const Login: React.FC = () => {
+export const Login: React.FC<{ stagingOnly?: boolean }> = ({ stagingOnly = false }) => {
   const { login, register } = useAuth();
+  const nativeRecoveryEnabled = stagingOnly && import.meta.env.VITE_ACS_NATIVE_OTP === 'true';
+  const [activateExisting, setActivateExisting] = useState(false);
+  const recoveryRef = React.useRef<ReturnType<typeof createNativeRecovery> | null>(null);
+  const getRecovery = () => recoveryRef.current ??= createNativeRecovery(createRecoveryClient(), activateExisting ? 'activate' : 'recover');
+  React.useEffect(() => () => {
+    void recoveryRef.current?.cancel().catch(() => {});
+  }, []);
 
   const [screenMode, setScreenMode] = useState<ScreenMode>('LOGIN');
   const [email, setEmail] = useState('');
@@ -365,6 +374,16 @@ export const Login: React.FC = () => {
         return;
       }
 
+      if (stagingOnly) {
+        if (!nativeRecoveryEnabled) return;
+        if (!await getRecovery().request(resetEmail)) {
+          setError('Não foi possível solicitar o código. Confira o email e tente mais tarde.');
+          return;
+        }
+        setSuccess(activateExisting ? 'Confira se recebeu o código. Use o mesmo email cadastrado no ACS Top.' : 'Se houver uma conta com esse email, você receberá um código.');
+        setScreenMode('FORGOT_CODE');
+        return;
+      }
       const response = await fetch('/api/send-reset-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -399,6 +418,12 @@ export const Login: React.FC = () => {
         return;
       }
 
+      if (stagingOnly) {
+        if (!nativeRecoveryEnabled) return;
+        if (await getRecovery().verify(resetEmail, resetCode)) setScreenMode('FORGOT_NEWPASS');
+        else setError('Código inválido ou expirado.');
+        return;
+      }
       const response = await fetch('/api/verify-reset-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -430,8 +455,9 @@ export const Login: React.FC = () => {
         setIsLoading(false);
         return;
       }
-      if (newPassword.length < 6) {
-        setError('A nova senha deve ter pelo menos 6 caracteres.');
+      const minLength = stagingOnly ? 12 : 6;
+      if (newPassword.length < minLength || (stagingOnly && new TextEncoder().encode(newPassword).length > 72)) {
+        setError(stagingOnly ? 'Use no mínimo 12 caracteres e uma senha de até 72 bytes.' : 'A nova senha deve ter pelo menos 6 caracteres.');
         setIsLoading(false);
         return;
       }
@@ -441,6 +467,26 @@ export const Login: React.FC = () => {
         return;
       }
 
+      if (stagingOnly) {
+        if (!nativeRecoveryEnabled) return;
+        const updated = await getRecovery().update(newPassword);
+        setResetCode('');
+        setNewPassword('');
+        setConfirmPassword('');
+        if (updated) {
+          setEmail(resetEmail);
+          setPassword('');
+          setResetEmail('');
+          setScreenMode('LOGIN');
+          recoveryRef.current = null;
+          setSuccess(activateExisting ? 'Email confirmado. Entre com a senha escolhida. O acesso depende do cadastro existente.' : 'Senha redefinida. Entre com a nova senha.');
+          setActivateExisting(false);
+        } else {
+          setError('Não foi possível alterar a senha. Solicite um novo código.');
+          setScreenMode('FORGOT_EMAIL');
+        }
+        return;
+      }
       const response = await fetch('/api/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -473,6 +519,9 @@ export const Login: React.FC = () => {
   };
 
   const goBackToLogin = () => {
+    void recoveryRef.current?.cancel().catch(() => {});
+    recoveryRef.current = null;
+    setActivateExisting(false);
     setScreenMode('LOGIN');
     setError('');
     setSuccess('');
@@ -642,6 +691,7 @@ export const Login: React.FC = () => {
                       <LogIn className="w-4 h-4 inline mr-1.5 -mt-0.5" />
                       Entrar
                     </button>
+                    {!stagingOnly && (
                     <button
                       onClick={() => { setScreenMode('REGISTER'); setError(''); setSuccess(''); }}
                       className="flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all text-gray-400 hover:text-gray-600"
@@ -649,6 +699,7 @@ export const Login: React.FC = () => {
                       <UserPlus className="w-4 h-4 inline mr-1.5 -mt-0.5" />
                       Registrar
                     </button>
+                    )}
                   </div>
 
                   <MessageBox />
@@ -683,10 +734,12 @@ export const Login: React.FC = () => {
                       }
                     />
 
+                    {(!stagingOnly || nativeRecoveryEnabled) && (
                     <div className="text-right">
                       <button
                         type="button"
                         onClick={() => {
+                          setActivateExisting(false);
                           setScreenMode('FORGOT_EMAIL');
                           setError('');
                           setSuccess('');
@@ -696,7 +749,17 @@ export const Login: React.FC = () => {
                       >
                         Esqueci minha senha
                       </button>
+                      {nativeRecoveryEnabled && <button type="button" disabled={isLoading}
+                        className="mt-2 block ml-auto text-sm text-blue-600 hover:underline"
+                        onClick={() => {
+                          setActivateExisting(true);
+                          setScreenMode('FORGOT_EMAIL');
+                          setError('');
+                          setSuccess('');
+                          setResetEmail(email || '');
+                        }}>Ativar minha conta antiga</button>}
                     </div>
+                    )}
 
                     <SubmitButton
                       loading={isLoading}
@@ -758,7 +821,7 @@ export const Login: React.FC = () => {
                       type={showPassword ? 'text' : 'password'}
                       value={password}
                       onChange={setPassword}
-                      placeholder="Mínimo 6 caracteres"
+                      placeholder={stagingOnly ? "Mínimo 12 caracteres" : "Mínimo 6 caracteres"}
                       icon={Lock}
                       disabled={isLoading}
                       required
@@ -926,7 +989,7 @@ export const Login: React.FC = () => {
                     <div className="inline-flex items-center justify-center w-16 h-16 bg-gradient-to-br from-orange-100 to-amber-100 rounded-2xl mb-4 shadow-sm">
                       <KeyRound className="w-8 h-8 text-orange-600" />
                     </div>
-                    <h2 className="text-xl font-bold text-gray-800">Recuperar Senha</h2>
+                    <h2 className="text-xl font-bold text-gray-800">{activateExisting ? 'Ativar acesso existente' : 'Recuperar Senha'}</h2>
                     <p className="text-gray-400 text-sm mt-1">
                       Digite o email cadastrado para receber o código
                     </p>
@@ -955,6 +1018,7 @@ export const Login: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={isLoading}
                       onClick={goBackToLogin}
                       className="w-full py-2.5 px-4 text-gray-500 text-sm font-medium hover:text-gray-700 flex items-center justify-center gap-2 rounded-xl hover:bg-gray-50 transition-colors"
                     >
@@ -976,7 +1040,7 @@ export const Login: React.FC = () => {
                     <p className="text-gray-400 text-sm mt-1">
                       {generatedCode
                         ? <>Use o código exibido abaixo</>
-                        : <>Código enviado para <strong className="text-gray-600">{resetEmail}</strong>. Verifique também a pasta de spam.</>
+                        : <>Confira se chegou um código em <strong className="text-gray-600">{resetEmail}</strong>. Verifique também a pasta de spam.</>
                       }
                     </p>
                   </div>
@@ -992,7 +1056,7 @@ export const Login: React.FC = () => {
                   {!generatedCode && (
                     <div className="mb-4 p-4 bg-blue-50 border-2 border-blue-200 rounded-xl text-center">
                       <Mail className="w-8 h-8 text-blue-500 mx-auto mb-2" />
-                      <p className="text-sm font-semibold text-blue-800">Email enviado!</p>
+                      <p className="text-sm font-semibold text-blue-800">Verifique seu email</p>
                       <p className="text-xs text-blue-600 mt-1">Verifique sua caixa de entrada e a pasta de spam.</p>
                     </div>
                   )}
@@ -1024,6 +1088,7 @@ export const Login: React.FC = () => {
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={isLoading}
                         onClick={() => {
                           setScreenMode('FORGOT_EMAIL');
                           setError('');
@@ -1038,7 +1103,8 @@ export const Login: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={goBackToLogin}
+                        disabled={isLoading}
+                      onClick={goBackToLogin}
                         className="flex-1 py-2.5 px-3 text-gray-500 text-xs font-medium hover:text-gray-700 border border-gray-200 rounded-xl hover:bg-gray-50 flex items-center justify-center gap-1 transition-colors"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
@@ -1070,7 +1136,7 @@ export const Login: React.FC = () => {
                       type={showNewPassword ? 'text' : 'password'}
                       value={newPassword}
                       onChange={setNewPassword}
-                      placeholder="Mínimo 6 caracteres"
+                      placeholder={stagingOnly ? "Mínimo 12 caracteres" : "Mínimo 6 caracteres"}
                       icon={Lock}
                       disabled={isLoading}
                       rightElement={
@@ -1100,7 +1166,7 @@ export const Login: React.FC = () => {
                           As senhas não coincidem
                         </p>
                       )}
-                      {confirmPassword && newPassword === confirmPassword && newPassword.length >= 6 && (
+                      {confirmPassword && newPassword === confirmPassword && newPassword.length >= (stagingOnly ? 12 : 6) && (
                         <p className="text-xs text-green-500 mt-1.5 flex items-center gap-1">
                           <CheckCircle2 className="w-3 h-3" />
                           Senhas coincidem
@@ -1118,6 +1184,7 @@ export const Login: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={isLoading}
                       onClick={goBackToLogin}
                       className="w-full py-2.5 px-4 text-gray-500 text-sm font-medium hover:text-gray-700 flex items-center justify-center gap-2 rounded-xl hover:bg-gray-50 transition-colors"
                     >

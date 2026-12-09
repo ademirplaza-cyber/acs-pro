@@ -202,7 +202,7 @@ export const FamilyDetails = () => {
       };
 
       if (newPerson.isHeadOfFamily) await api.updateHeadOfFamily(family.id, newPerson.id);
-      await api.savePerson(newPerson);
+      await api.savePerson(newPerson, editingPerson ? 'update' : 'create');
       await loadPeople();
       resetForm();
       setIsFormOpen(false);

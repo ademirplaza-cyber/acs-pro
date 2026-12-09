@@ -74,8 +74,7 @@ async function createIfNotExists(params: {
     return;
   }
 
-  await api.createNotification(params);
-  sentNotifications.add(key);
+  if (await api.createNotification(params)) sentNotifications.add(key);
 }
 
 // ============================================

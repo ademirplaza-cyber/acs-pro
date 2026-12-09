@@ -1,3 +1,4 @@
+import { nativeAuthEnabled } from '../context/NativeAuthContext';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -99,11 +100,12 @@ export const Families = () => {
 
   // Atualizar contador de pendentes
   useEffect(() => {
-    setPendingSync(getOfflineFamiliesQueue().length);
+    setPendingSync((nativeAuthEnabled ? 0 : getOfflineFamiliesQueue().length));
   }, [families]);
 
   // Sincronizar famílias offline
   const syncOfflineFamilies = async () => {
+    if (nativeAuthEnabled) return;
     const queue = getOfflineFamiliesQueue();
     if (queue.length === 0) return;
 
@@ -112,7 +114,7 @@ export const Families = () => {
 
     for (const family of queue) {
       try {
-        await api.saveFamily(family);
+        await api.saveFamily(family, 'legacy-queue');
         removeFromOfflineFamiliesQueue(family.id);
         synced++;
       } catch (error) {
@@ -123,7 +125,7 @@ export const Families = () => {
     if (synced > 0) {
       console.log(`✅ ${synced} família(s) sincronizada(s)`);
       await loadFamilies();
-      setPendingSync(getOfflineFamiliesQueue().length);
+      setPendingSync((nativeAuthEnabled ? 0 : getOfflineFamiliesQueue().length));
       alert(`✅ ${synced} família(s) sincronizada(s) com a nuvem!`);
     }
   };
@@ -138,9 +140,9 @@ export const Families = () => {
       if (navigator.onLine) {
         const data = await api.getFamilies(user.id);
         setFamilies(data);
-        localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(data));
+        if (!nativeAuthEnabled) localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(data));
         console.log('✅ Famílias carregadas do Supabase:', data.length);
-      } else {
+      } else if (!nativeAuthEnabled) {
         const cached = localStorage.getItem(`families_cache_${user.id}`);
         if (cached) {
           setFamilies(JSON.parse(cached));
@@ -150,7 +152,8 @@ export const Families = () => {
         }
       }
     } catch (error) {
-      console.error('Erro ao carregar famílias:', error);
+      console.error('Erro ao carregar famílias.');
+      if (nativeAuthEnabled) { setFamilies([]); return; }
       const cached = localStorage.getItem(`families_cache_${user.id}`);
       if (cached) {
         setFamilies(JSON.parse(cached));
@@ -291,9 +294,12 @@ export const Families = () => {
       };
 
       if (navigator.onLine) {
-        await api.saveFamily(familyToSave);
+        await api.saveFamily(familyToSave, editingFamily ? 'update' : 'create');
         await loadFamilies();
         alert(editingFamily ? '✅ Família atualizada na nuvem!' : '✅ Família salva na nuvem!');
+      } else if (nativeAuthEnabled) {
+        alert('Conecte-se à internet para salvar.');
+        return;
       } else {
         // Salvar offline
         addToOfflineFamiliesQueue(familyToSave);
@@ -307,8 +313,8 @@ export const Families = () => {
         const updated = editingFamily
           ? families.map(f => f.id === familyToSave.id ? familyToSave : f)
           : [...families, familyToSave];
-        localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(updated));
-        setPendingSync(getOfflineFamiliesQueue().length);
+        if (!nativeAuthEnabled) localStorage.setItem(`families_cache_${user.id}`, JSON.stringify(updated));
+        setPendingSync((nativeAuthEnabled ? 0 : getOfflineFamiliesQueue().length));
         alert(editingFamily
           ? '✅ Família atualizada localmente! Será sincronizada quando houver internet.'
           : '✅ Família salva localmente! Será sincronizada quando houver internet.');

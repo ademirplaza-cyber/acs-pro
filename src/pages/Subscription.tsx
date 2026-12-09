@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../services/api';
+import { supabase } from '../lib/supabase';
 import {
   CreditCard,
   Check,
@@ -48,8 +48,8 @@ export default function Subscription() {
       setPaymentStatus('verifying');
       handleVerifyPayment(paymentId || sessionId || '');
     } else if (status === 'success') {
-      setPaymentStatus('success');
-      setMessage('Pagamento realizado! Sua assinatura será ativada em instantes.');
+      setPaymentStatus('error');
+      setMessage('O retorno não trouxe uma referência de pagamento válida. Ainda não foi possível confirmar a cobrança.');
     } else if (status === 'cancelled') {
       setPaymentStatus('cancelled');
       setMessage('Pagamento cancelado. Você pode tentar novamente quando quiser.');
@@ -59,31 +59,18 @@ export default function Subscription() {
 
   const handleVerifyPayment = async (paymentOrSessionId: string) => {
     try {
+      const { data: verifySession } = await supabase.auth.getSession();
+      if (!verifySession.session) throw new Error('Sessão verificada necessária');
       const response = await fetch('/api/verify-payment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${verifySession.session.access_token}` },
         body: JSON.stringify({ paymentId: paymentOrSessionId, sessionId: paymentOrSessionId }),
       });
       const data = await response.json();
 
       if (data.success && data.paid) {
-        const now = new Date();
-        const daysToAdd = data.plan === 'yearly' ? 365 : 30;
-        const newExpiration = new Date(now.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
-
-        if (user?.id) {
-          try {
-            await api.saveUser({
-              ...user,
-              subscriptionExpiresAt: newExpiration.toISOString(),
-            });
-          } catch (saveError) {
-            console.error('Erro ao salvar assinatura:', saveError);
-          }
-        }
-
         setPaymentStatus('success');
-        setMessage('Pagamento confirmado! Sua assinatura está ativa.');
+        setMessage('Pagamento confirmado pelo provedor. A assinatura será atualizada pelo servidor.');
         window.location.hash = '#/subscription';
       } else if (data.success && !data.paid) {
         setPaymentStatus('idle');
@@ -100,7 +87,7 @@ export default function Subscription() {
   };
 
   const handleSubscribe = async () => {
-    if (!user) return;
+    if (!user || isLoading) return;
     setIsLoading(true);
 
     if (cpf.replace(/\D/g, '').length !== 11) {
@@ -111,24 +98,30 @@ export default function Subscription() {
     }
 
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) throw new Error('Sessão verificada necessária');
       const response = await fetch('/api/create-checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionData.session.access_token}` },
         body: JSON.stringify({
           plan: selectedPlan,
-          userId: user.id,
-          userEmail: user.email,
-          userName: user.name,
           cpfCnpj: cpf.replace(/\D/g, ''),
         }),
       });
 
       const data = await response.json();
 
-      if (data.url) {
-        window.location.href = data.url;
+      if (response.ok && typeof data.url === 'string') {
+        const checkout = new URL(data.url);
+        if (checkout.protocol !== 'https:' || !['asaas.com','www.asaas.com','sandbox.asaas.com','www.sandbox.asaas.com'].includes(checkout.hostname)) throw new Error('Destino inválido');
+        window.location.href = checkout.href;
       } else {
-        setMessage('Erro ao iniciar pagamento. Tente novamente.');
+        const nextMessage = response.status === 202
+          ? 'Assinatura registrada. A cobrança ainda está sendo gerada.'
+          : response.status === 409
+            ? 'Já existe uma assinatura em processamento ou a conciliar. Não pague uma nova cobrança.'
+            : 'Não foi possível confirmar o checkout. Verifique a assinatura antes de tentar de novo.';
+        setMessage(nextMessage);
         setPaymentStatus('error');
       }
     } catch (error) {

@@ -1,63 +1,22 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
-
-export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-
-  const { paymentId, sessionId } = req.body;
-  const id = paymentId || sessionId;
-
-  if (!id) {
-    return res.status(400).json({ error: 'paymentId é obrigatório' });
-  }
-
-  const ASAAS_API_KEY = process.env.ASAAS_API_KEY;
-  const ASAAS_API_URL = process.env.ASAAS_API_URL || 'https://api.asaas.com/v3';
-
-  if (!ASAAS_API_KEY) {
-    return res.status(500).json({ error: 'Configuração do Asaas ausente' });
-  }
-
-  try {
-    const response = await fetch(`${ASAAS_API_URL}/payments/${id}`, {
-      headers: { 'access_token': ASAAS_API_KEY },
-    });
-
-    const payment = await response.json();
-
-    if (!response.ok) {
-      console.error('Erro ao consultar pagamento Asaas:', payment);
-      return res.status(500).json({ error: 'Erro ao verificar pagamento' });
-    }
-
-    const isPaid = ['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(payment.status);
-
-    let plan = 'monthly';
-    let userId = '';
-
-    try {
-      const ref = JSON.parse(payment.externalReference || '{}');
-      plan = ref.plan || 'monthly';
-      userId = ref.userId || '';
-    } catch {
-      // externalReference não é JSON válido
-    }
-
-    return res.status(200).json({
-      success: true,
-      paid: isPaid,
-      status: payment.status,
-      plan: plan,
-      userId: userId,
-      value: payment.value,
-      billingType: payment.billingType,
-    });
-
-  } catch (error) {
-    console.error('Erro ao verificar pagamento:', error);
-    return res.status(500).json({ error: 'Erro interno' });
-  }
+import type { VercelRequest,VercelResponse } from '@vercel/node';
+import { billingAccount,billingProvider,paidStates,resolvePaymentReference,paymentCents,planCents,validPaymentId } from '../server/billingAccess.js';
+export default async function handler(req:VercelRequest,res:VercelResponse) {
+ res.setHeader('Cache-Control','no-store');
+ if(req.method!=='POST')return res.status(405).json({error:'Método não permitido'});
+ if(process.env.ACS_BILLING_ENABLED!=='true')return res.status(503).json({error:'Cobrança em manutenção'});
+ const id=req.body?.paymentId ?? req.body?.sessionId;
+ if(!validPaymentId(id))return res.status(400).json({error:'Cobrança inválida'});
+ try {
+  const account=await billingAccount(req);
+  if(!account)return res.status(401).json({error:'Faça login para continuar'});
+  const provider=billingProvider();
+  const {key,url}=provider;
+  const r=await fetch(`${url}/payments/${id}`,{headers:{access_token:key},redirect:'error',signal:AbortSignal.timeout(8000)});
+  if(!r.ok)return res.status(404).json({error:'Cobrança não encontrada'});
+  const observed=await r.json();
+  if(observed?.id!==id)return res.status(404).json({error:'Cobrança não encontrada'});
+  const ref=await resolvePaymentReference(observed,provider);
+  if(ref?.userId!==account.id||paymentCents(observed.value)!==planCents(ref.plan))return res.status(404).json({error:'Cobrança não encontrada'});
+  return res.status(200).json({success:true,paid:paidStates.has(observed.status),plan:ref.plan});
+ } catch {return res.status(502).json({error:'Não foi possível confirmar a cobrança'});}
 }

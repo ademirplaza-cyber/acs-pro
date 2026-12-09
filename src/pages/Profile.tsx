@@ -1,3 +1,5 @@
+import { nativeAuthEnabled } from '../context/NativeAuthContext';
+import { supabase } from '../lib/supabase';
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -83,7 +85,7 @@ export const Profile = () => {
 
   useEffect(() => {
     const checkPush = async () => {
-      const supported = pushNotificationService.isSupported();
+      const supported = !nativeAuthEnabled && pushNotificationService.isSupported();
       setPushSupported(supported);
       if (supported) {
         const permission = await pushNotificationService.getPermissionStatus();
@@ -183,7 +185,14 @@ export const Profile = () => {
       setIsSaving(true);
       setSaveStatus('idle');
 
-      await api.saveUser({
+      if (nativeAuthEnabled) {
+        const {data,error}=await supabase.rpc('acs_update_own_profile',{
+          p_name:formData.name.trim(),p_phone:formData.phone.trim(),p_cns:formData.cns.trim(),
+          p_microarea:formData.microarea.trim(),p_equipe:formData.equipe.trim(),p_address:formData.address.trim(),
+          p_city_state:formData.cityState.trim(),
+        });
+        if(error||data!==true)throw new Error('Não foi possível salvar o perfil.');
+      } else await api.saveUser({
         ...user,
         name: formData.name.trim(),
         phone: formData.phone.trim() || undefined,

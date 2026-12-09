@@ -1,196 +1,102 @@
+import { billingAccount, billingProvider, billingCheckoutOrigin, billingDatabase, planCents, parsePaymentReference, validSubscriptionId } from '../server/billingAccess.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido' });
+  if (process.env.ACS_BILLING_ENABLED !== 'true') return res.status(503).json({ error: 'Cobrança em manutenção' });
 
-  const { plan, userId, userEmail, userName, cpfCnpj } = req.body;
-  if (!plan || !userId || !userEmail) {
-    return res.status(400).json({ error: 'Dados obrigatórios: plan, userId, userEmail' });
+  const { plan, cpfCnpj } = req.body ?? {};
+  if ((plan !== 'monthly' && plan !== 'yearly') || (cpfCnpj != null &&
+    (typeof cpfCnpj !== 'string' || !/^\d{11}$/.test(cpfCnpj)))) {
+    return res.status(400).json({ error: 'Dados do plano ou cobrança inválidos' });
   }
-
-  const ASAAS_API_KEY = process.env.ASAAS_API_KEY;
-  const ASAAS_API_URL = process.env.ASAAS_API_URL || 'https://api.asaas.com/v3';
-
-  if (!ASAAS_API_KEY) {
-    return res.status(500).json({ error: 'Configuração do Asaas ausente' });
-  }
-
-  const origin = req.headers.origin || req.headers.referer || 'https://acstop.com.br';
-  const baseUrl = origin.replace(/\/$/, '');
 
   try {
-    // 1. Criar ou buscar cliente no Asaas
-    let customerId = '';
-
-    const searchRes = await fetch(`${ASAAS_API_URL}/customers?email=${encodeURIComponent(userEmail)}`, {
-      headers: { 'access_token': ASAAS_API_KEY },
-    });
-    const searchData = await searchRes.json();
-
-    if (searchData.data && searchData.data.length > 0) {
-      customerId = searchData.data[0].id;
-
-      // Atualizar CPF se o cliente existente não tiver
-      if (cpfCnpj && !searchData.data[0].cpfCnpj) {
-        await fetch(`${ASAAS_API_URL}/customers/${customerId}`, {
-          method: 'PUT',
-          headers: {
-            'access_token': ASAAS_API_KEY,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ cpfCnpj }),
-        });
-      }
-    } else {
-      const customerBody: Record<string, string> = {
-        name: userName || userEmail.split('@')[0],
-        email: userEmail,
-        externalReference: userId,
-      };
-
-      if (cpfCnpj) {
-        customerBody.cpfCnpj = cpfCnpj;
-      }
-
-      const createRes = await fetch(`${ASAAS_API_URL}/customers`, {
-        method: 'POST',
-        headers: {
-          'access_token': ASAAS_API_KEY,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(customerBody),
+    const account = await billingAccount(req);
+    if (!account) return res.status(401).json({ error: 'Faça login para continuar' });
+    const { id: userId, email: userEmail, name: userName } = account;
+    const { key, url, sandbox } = billingProvider();
+    const baseUrl = billingCheckoutOrigin();
+    if (sandbox && !/@(?:example\.test|example\.com|example\.org|example\.net)$/.test(userEmail)) {
+      return res.status(400).json({ error: 'No Sandbox use uma conta fictícia' });
+    }
+    const {origin:database,serviceKey} = billingDatabase();
+    if(!serviceKey)return res.status(503).json({error:'Reserva temporariamente indisponível'});
+    async function reserve(name:string,body:Record<string,string>){
+      const r=await fetch(new URL('/rest/v1/rpc/'+name,database),{
+        method:'POST',headers:{apikey:serviceKey!,Authorization:'Bearer '+serviceKey,'Content-Type':'application/json'},
+        body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(8000)
       });
-      const createData = await createRes.json();
-
-      if (!createRes.ok) {
-        console.error('Erro ao criar cliente Asaas:', createData);
-        return res.status(500).json({ error: 'Erro ao criar cliente', details: createData });
-      }
-      customerId = createData.id;
+      if(!r.ok)throw new Error('Reserva não confirmada');
+      return r.json();
     }
-
-    // 2. Criar assinatura recorrente
-    const isYearly = plan === 'yearly';
-    const value = isYearly ? 99.90 : 9.90;
-    const cycle = isYearly ? 'YEARLY' : 'MONTHLY';
-    const description = isYearly
-      ? 'ACS Top - Plano Anual (Recorrente)'
-      : 'ACS Top - Plano Mensal (Recorrente)';
-
-    // Próximo dia útil como data de início
-    const nextDueDate = new Date();
-    nextDueDate.setDate(nextDueDate.getDate() + 1);
-    const nextDueDateStr = nextDueDate.toISOString().split('T')[0];
-
-    const subscriptionRes = await fetch(`${ASAAS_API_URL}/subscriptions`, {
-      method: 'POST',
-      headers: {
-        'access_token': ASAAS_API_KEY,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        customer: customerId,
-        billingType: 'UNDEFINED',
-        value: value,
-        nextDueDate: nextDueDateStr,
-        cycle: cycle,
-        description: description,
-        externalReference: JSON.stringify({ userId, plan }),
-        callback: {
-          successUrl: `${baseUrl}/#/subscription?status=success`,
-          autoRedirect: true,
-        },
-      }),
-    });
-
-    const subscriptionData = await subscriptionRes.json();
-
-    if (!subscriptionRes.ok) {
-      console.error('Erro ao criar assinatura Asaas:', subscriptionData);
-
-      // Fallback: criar pagamento avulso se assinatura falhar
-      const chargeRes = await fetch(`${ASAAS_API_URL}/payments`, {
-        method: 'POST',
-        headers: {
-          'access_token': ASAAS_API_KEY,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          customer: customerId,
-          billingType: 'UNDEFINED',
-          value: value,
-          dueDate: nextDueDateStr,
-          description: description.replace('(Recorrente)', ''),
-          externalReference: JSON.stringify({ userId, plan }),
-          callback: {
-            successUrl: `${baseUrl}/#/subscription?status=success`,
-            autoRedirect: true,
-          },
-        }),
+    async function request(path:string,method='GET',body?:Record<string,unknown>){
+      const r=await fetch(url+path,{method,headers:{access_token:key,'Content-Type':'application/json','User-Agent':'ACS-Top'},
+        body:body&&JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(8000)});
+      if(!r.ok){await r.body?.cancel();throw new Error('Asaas não confirmou a operação');}
+      return r.json();
+    }
+    const isYearly=plan==='yearly';
+    const cycle=isYearly?'YEARLY':'MONTHLY';
+    const reservation=await reserve('acs_claim_checkout',{p_user_id:userId,p_plan:plan});
+    let subscriptionId: string;
+    let customerId: string;
+    const customerPattern=/^cus_[a-z0-9_]{1,64}$/i;
+    if(reservation?.state==='existing'&&validSubscriptionId(reservation.subscriptionId)){
+      subscriptionId=reservation.subscriptionId;
+      const stored=await request('/subscriptions/'+subscriptionId);
+      const ref=parsePaymentReference(stored?.externalReference);
+      if(stored?.id!==subscriptionId||stored?.status!=='ACTIVE'||stored?.deleted===true||
+         !customerPattern.test(stored?.customer??'')||stored?.cycle!==cycle||ref?.userId!==userId||ref?.plan!==plan)
+        return res.status(409).json({error:'A assinatura existente precisa ser conciliada'});
+      customerId=stored.customer;
+    }else if(reservation?.state==='claimed'){
+      // If anything fails after this durable reservation, don't repeat the POST automatically.
+      // Inspect the provider before resuming a reserved checkout.
+      const customers=await request('/customers?email='+encodeURIComponent(userEmail));
+      if(!Array.isArray(customers?.data)||customers.hasMore||customers.data.length>1)
+        return res.status(409).json({error:'O cadastro no provedor precisa ser conciliado'});
+      let customer=customers.data[0];
+      if(customer&&(customer.externalReference!==userId||customer.email?.trim().toLowerCase()!==userEmail||
+          (sandbox&&customer.notificationDisabled!==true)))
+        return res.status(409).json({error:'O cadastro no provedor precisa ser conciliado'});
+      if(!customer){
+        customer=await request('/customers','POST',{name:userName||userEmail.split('@')[0],email:userEmail,
+          externalReference:userId,...(sandbox&&{notificationDisabled:true}),...(cpfCnpj&&{cpfCnpj})});
+      }
+      if(!customerPattern.test(customer?.id??'')||customer.externalReference!==userId||
+         (sandbox&&customer.notificationDisabled!==true))throw new Error('Cliente não conciliado');
+      customerId=customer.id;
+      if(cpfCnpj&&!customer.cpfCnpj)await request('/customers/'+customerId,'PUT',{cpfCnpj});
+      const existing=await request('/subscriptions?customer='+customerId+'&limit=10');
+      if(!Array.isArray(existing?.data)||existing.hasMore||existing.data.some((s:{status?:string;deleted?:boolean})=>
+        s.status!=='INACTIVE'&&s.status!=='EXPIRED'&&s.deleted!==true))
+        return res.status(409).json({error:'Já existe uma assinatura a conciliar'});
+      const nextDueDate=new Date(Date.now()+86400000).toISOString().slice(0,10);
+      const created=await request('/subscriptions','POST',{
+        customer:customerId,billingType:'UNDEFINED',value:planCents(plan)/100,nextDueDate,cycle,
+        description:isYearly?'ACS Top - Plano Anual (Recorrente)':'ACS Top - Plano Mensal (Recorrente)',
+        externalReference:JSON.stringify({userId,plan}),
+        callback:{successUrl:baseUrl+'/#/subscription?status=success',autoRedirect:true}
       });
-
-      const chargeData = await chargeRes.json();
-
-      if (!chargeRes.ok) {
-        console.error('Erro ao criar cobrança Asaas:', chargeData);
-        return res.status(500).json({ error: 'Erro ao criar cobrança', details: chargeData });
-      }
-
-      const paymentUrl = chargeData.invoiceUrl;
-      if (!paymentUrl) {
-        return res.status(500).json({ error: 'URL de pagamento não disponível' });
-      }
-
-      return res.status(200).json({ url: paymentUrl, paymentId: chargeData.id });
+      if(!validSubscriptionId(created?.id)||created.customer!==customerId||
+          await reserve('acs_record_checkout',{p_user_id:userId,p_plan:plan,p_subscription_id:created.id})!==true)
+        throw new Error('Assinatura não conciliada');
+      subscriptionId=created.id;
+    }else{
+      return res.status(409).json({error:'Já existe uma assinatura em processamento ou a conciliar'});
     }
-
-    // 3. Buscar a primeira cobrança da assinatura para pegar o invoiceUrl
-    // Aguardar um momento para o Asaas gerar a primeira cobrança
-    await new Promise(resolve => setTimeout(resolve, 1500));
-
-    const paymentsRes = await fetch(
-      `${ASAAS_API_URL}/subscriptions/${subscriptionData.id}/payments?limit=1`,
-      { headers: { 'access_token': ASAAS_API_KEY } }
-    );
-    const paymentsData = await paymentsRes.json();
-
-    let paymentUrl = '';
-
-    if (paymentsData.data && paymentsData.data.length > 0) {
-      paymentUrl = paymentsData.data[0].invoiceUrl;
-    }
-
-    // Se não encontrou a URL da cobrança, usar link direto da assinatura
-    if (!paymentUrl) {
-      // Tentar buscar novamente
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      const retry = await fetch(
-        `${ASAAS_API_URL}/subscriptions/${subscriptionData.id}/payments?limit=1`,
-        { headers: { 'access_token': ASAAS_API_KEY } }
-      );
-      const retryData = await retry.json();
-
-      if (retryData.data && retryData.data.length > 0) {
-        paymentUrl = retryData.data[0].invoiceUrl;
-      }
-    }
-
-    if (!paymentUrl) {
-      console.error('Asaas não retornou invoiceUrl para assinatura:', subscriptionData.id);
-      return res.status(500).json({ error: 'URL de pagamento não disponível' });
-    }
-
-    return res.status(200).json({
-      url: paymentUrl,
-      subscriptionId: subscriptionData.id,
-    });
-
-  } catch (error) {
-    console.error('Erro ao criar checkout Asaas:', error);
-    return res.status(500).json({ error: 'Erro interno' });
+    const payments=await request('/subscriptions/'+subscriptionId+'/payments?limit=10&status=PENDING');
+    const pending=Array.isArray(payments?.data)?payments.data.find((p:{status?:string;subscription?:string;customer?:string;invoiceUrl?:string})=>
+      p.status==='PENDING'&&p.subscription===subscriptionId&&p.customer===customerId&&typeof p.invoiceUrl==='string'):null;
+    if(!pending)return res.status(202).json({error:'Assinatura registrada; a cobrança ainda não está disponível'});
+    const link = new URL(pending.invoiceUrl);
+    const invoiceHosts=sandbox?['sandbox.asaas.com','www.sandbox.asaas.com']:['asaas.com','www.asaas.com'];
+    if(link.protocol!=='https:'||!invoiceHosts.includes(link.hostname)||link.username||link.password||link.port)
+      return res.status(502).json({ error:'O provedor não retornou um link válido' });
+    return res.status(200).json({url:link.href,subscriptionId});
+  } catch {
+    return res.status(502).json({ error: 'Não foi possível confirmar o checkout. Não repita sem verificar a assinatura.' });
   }
 }

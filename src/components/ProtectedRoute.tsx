@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { UserRole } from '../types';
+import { nativeAuthEnabled } from '../context/NativeAuthContext';
+import { supabase } from '../lib/supabase';
+import { UserRole, UserStatus } from '../types';
 import { api } from '../services/api';
 import Layout from './Layout';
 import { CheckCircle2, Shield } from 'lucide-react';
@@ -9,6 +11,7 @@ import { CheckCircle2, Shield } from 'lucide-react';
 interface ProtectedRouteProps {
   children: React.ReactNode;
   requiredRole?: UserRole;
+  noLayout?: boolean;
 }
 
 // ============================================
@@ -138,8 +141,8 @@ const MandatoryTermsModal: React.FC<{
 // ============================================
 // PROTECTED ROUTE
 // ============================================
-export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRole }) => {
-  const { user, isAuthenticated, isLoading, refreshUser } = useAuth();
+export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRole, noLayout = false }) => {
+  const { user, isAuthenticated, isLoading, refreshUser, logout } = useAuth();
   const location = useLocation();
   const [acceptingTerms, setAcceptingTerms] = useState(false);
 
@@ -158,14 +161,31 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requir
     return <Navigate to="/login" replace />;
   }
 
+  if (nativeAuthEnabled && user.status !== UserStatus.ACTIVE) {
+    return (
+      <main className="min-h-screen grid place-items-center bg-slate-50 p-5">
+        <section className="max-w-md rounded-2xl bg-white p-6 shadow-sm">
+          <h1 className="text-xl font-semibold text-slate-900">Conta aguardando aprovação</h1>
+          <p className="mt-2 text-sm text-slate-600">Seu email foi confirmado. Os dados do aplicativo ficam disponíveis só após a aprovação da conta.</p>
+          <button className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-white" onClick={logout}>Sair</button>
+        </section>
+      </main>
+    );
+  }
+
   // ---- VERIFICAÇÃO DE TERMOS ----
   const needsTermsAcceptance = !user.acceptedTermsAt || user.acceptedTermsAt.trim() === '';
 
   const handleAcceptTerms = async () => {
     setAcceptingTerms(true);
     try {
-      const now = new Date().toISOString();
-      await api.saveUser({ ...user, acceptedTermsAt: now });
+      if (nativeAuthEnabled) {
+        const {data,error}=await supabase.rpc('acs_accept_own_terms');
+        if(error || data!==true)throw new Error('Não foi possível registrar o aceite');
+      } else {
+        const now = new Date().toISOString();
+        await api.saveUser({ ...user, acceptedTermsAt: now });
+      }
       await refreshUser();
     } catch (error) {
       console.error('Erro ao aceitar termos:', error);
@@ -191,13 +211,15 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requir
 
     const now = new Date();
     if (now > expiresAt) {
-      return <Navigate to="/subscription" replace />;
+      return noLayout ? <Navigate to="/fim-do-piloto" replace /> : <Navigate to="/subscription" replace />;
     }
   }
 
   if (requiredRole && user.role !== requiredRole) {
     return <Navigate to="/dashboard" replace />;
   }
+
+  if (noLayout) return <>{children}</>;
 
   return (
     <Layout>

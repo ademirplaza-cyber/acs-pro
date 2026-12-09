@@ -144,7 +144,7 @@ const Notifications: React.FC = () => {
     }
 
     // Fallback: usa action_url se existir
-    if (notification.action_url) {
+    if (notification.action_url && /^\/(dashboard|visits|families|admin|profile|notifications|subscription)(\/[0-9a-fA-F-]{36})?$/.test(notification.action_url)) {
       navigate(notification.action_url);
       return;
     }

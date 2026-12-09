@@ -1,14 +1,17 @@
+import { legacyRecoveryFixtureEnabled } from '../server/legacyRecoveryFixture';
+import { randomInt } from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (!legacyRecoveryFixtureEnabled()) return res.status(410).json({ error: 'Use a recuperação da tela de login atual.' });
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ error: 'Email é obrigatório' });
+  const { email } = req.body ?? {};
+  if (typeof email !== 'string' || email.length > 254 || !email.trim().includes('@')) return res.status(400).json({ error: 'Email é obrigatório' });
 
   const SUPABASE_URL = process.env.SUPABASE_URL!;
   const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -24,9 +27,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     // 1. Verificar se o email existe
     const userCheck = await fetch(
-      `${SUPABASE_URL}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,name,email`,
+      `${SUPABASE_URL}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=id&limit=1`,
       { headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` } }
     );
+    if (!userCheck.ok) throw new Error("Não foi possível verificar a conta");
     const users = await userCheck.json();
 
     if (!users || users.length === 0) {
@@ -34,14 +38,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ message: 'Se o email estiver cadastrado, você receberá o código.' });
     }
 
-    const userName = users[0].name || 'Agente';
-
     // 2. Gerar código de 6 dígitos
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
     // 3. Invalidar códigos anteriores
-    await fetch(
+    const invalidate = await fetch(
       `${SUPABASE_URL}/rest/v1/password_reset_codes?email=eq.${encodeURIComponent(cleanEmail)}&used=eq.false`,
       {
         method: 'PATCH',
@@ -54,6 +56,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         body: JSON.stringify({ used: true }),
       }
     );
+
+    if (!invalidate.ok) throw new Error("Não foi possível preparar a recuperação");
 
     // 4. Salvar novo código no banco
     const saveCode = await fetch(`${SUPABASE_URL}/rest/v1/password_reset_codes`, {
@@ -73,7 +77,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
 
     if (!saveCode.ok) {
-      console.error('Erro ao salvar código:', await saveCode.text());
+      console.error('Não foi possível salvar o código de recuperação', saveCode.status);
       return res.status(500).json({ error: 'Erro ao gerar código' });
     }
 
@@ -96,7 +100,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             </div>
             <div style="background:#fff;padding:30px;border:1px solid #e2e8f0;border-radius:0 0 16px 16px;">
               <h2 style="color:#1e293b;margin-top:0;">Recuperação de Senha</h2>
-              <p style="color:#475569;font-size:16px;">Olá, <strong>${userName}</strong>! Você solicitou a redefinição da sua senha.</p>
+              <p style="color:#475569;font-size:16px;">Olá! Você solicitou a redefinição da sua senha.</p>
               <p style="color:#475569;font-size:16px;">Use o código abaixo:</p>
               <div style="background:#f1f5f9;border:2px dashed #2563eb;border-radius:12px;padding:20px;text-align:center;margin:24px 0;">
                 <span style="font-size:36px;font-weight:bold;color:#2563eb;letter-spacing:8px;">${code}</span>
@@ -112,16 +116,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
 
     if (!emailResponse.ok) {
-      const errData = await emailResponse.json();
-      console.error('Resend error:', errData);
+      console.error('Não foi possível enviar o e-mail de recuperação', emailResponse.status);
       return res.status(500).json({ error: 'Erro ao enviar email' });
     }
 
-    console.log('✅ Código enviado para:', cleanEmail);
     return res.status(200).json({ message: 'Se o email estiver cadastrado, você receberá o código.' });
 
-  } catch (error) {
-    console.error('send-reset-code error:', error);
+  } catch {
+    console.error('Falha no envio do código de recuperação');
     return res.status(500).json({ error: 'Erro interno do servidor' });
   }
 }
