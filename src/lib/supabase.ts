@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { assertStagingTarget, stagingAuthEnabled } from './stagingGuard';
 
 // Buscar credenciais do arquivo .env.local
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
@@ -11,6 +12,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   console.error('🔑 Verifique se as variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY estão corretas');
   throw new Error('❌ Configuração do Supabase incompleta. Verifique o arquivo .env.local');
 }
+
+if (stagingAuthEnabled) assertStagingTarget(supabaseUrl, supabaseAnonKey);
 
 // Criar cliente Supabase com configurações otimizadas
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {

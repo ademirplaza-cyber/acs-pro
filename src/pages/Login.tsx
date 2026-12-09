@@ -184,7 +184,7 @@ const TermsModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen
 // COMPONENTE PRINCIPAL
 // ============================================
 
-export const Login: React.FC = () => {
+export const Login: React.FC<{ stagingOnly?: boolean }> = ({ stagingOnly = false }) => {
   const { login, register } = useAuth();
 
   const [screenMode, setScreenMode] = useState<ScreenMode>('LOGIN');
@@ -642,6 +642,7 @@ export const Login: React.FC = () => {
                       <LogIn className="w-4 h-4 inline mr-1.5 -mt-0.5" />
                       Entrar
                     </button>
+                    {!stagingOnly && (
                     <button
                       onClick={() => { setScreenMode('REGISTER'); setError(''); setSuccess(''); }}
                       className="flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all text-gray-400 hover:text-gray-600"
@@ -649,6 +650,7 @@ export const Login: React.FC = () => {
                       <UserPlus className="w-4 h-4 inline mr-1.5 -mt-0.5" />
                       Registrar
                     </button>
+                    )}
                   </div>
 
                   <MessageBox />
@@ -683,6 +685,7 @@ export const Login: React.FC = () => {
                       }
                     />
 
+                    {!stagingOnly && (
                     <div className="text-right">
                       <button
                         type="button"
@@ -697,6 +700,7 @@ export const Login: React.FC = () => {
                         Esqueci minha senha
                       </button>
                     </div>
+                    )}
 
                     <SubmitButton
                       loading={isLoading}
